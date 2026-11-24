@@ -288,18 +288,22 @@ class Classifier(computedobject.ComputedObject):
     )
 
   @staticmethod
-  # pylint: disable-next=redefined-builtin
-  def load(id: _arg_types.String) -> Classifier:
+  def load(
+      id: _arg_types.String,  # pylint: disable=redefined-builtin
+      version: _arg_types.Integer | None = None,
+  ) -> Classifier:
     """Returns a classifier from an asset.
 
     Args:
       id: The Classifier's Asset ID.
+      version: The version of the asset. -1 signifies the latest version.
+        Defaults to None, which omits version so the server uses -1.
 
     Returns:
       An ee.Classifier.
     """
 
-    return apifunction.ApiFunction.call_('Classifier.load', id)
+    return apifunction.ApiFunction.call_('Classifier.load', id, version)
 
   @staticmethod
   def minimumDistance(
