@@ -1,6 +1,6 @@
 """The EE Python library."""
 
-__version__ = '1.7.55rc0'
+__version__ = '1.7.55'
 
 # Using lowercase function naming to match the JavaScript names.
 # pylint: disable=g-bad-name
