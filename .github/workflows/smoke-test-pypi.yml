@@ -1,0 +1,79 @@
+name: Smoke Test PyPI Package
+on:
+  release:
+    types: [published]
+  # Enables running this workflow manually from the Actions tab.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to smoke-test (e.g., v1.7.57)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Validate release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "release" ]; then
+            RAW_TAG="${RELEASE_TAG}"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW_TAG="${INPUT_TAG}"
+          else
+            echo "::error::Unsupported event '${EVENT_NAME}'."
+            exit 1
+          fi
+          TAG_NAME="${RAW_TAG#refs/tags/}"
+          if [[ ! "${TAG_NAME}" =~ ^v[0-9]+(\.[0-9]+)+([a-zA-Z0-9.\-]*)$ ]]; then
+            echo "::error::Invalid release tag '${RAW_TAG}'. Expected a tag like 'v1.7.57'."
+            exit 1
+          fi
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag_name }}
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Install EE and dependencies
+        run: |
+          pip install ./python[tests]
+      - name: Authenticate with Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          service_account: ${{ secrets.SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
+      - name: Smoke test
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import ee
+          from google.auth import identity_pool
+
+          scopes = [
+              "https://www.googleapis.com/auth/cloud-platform",
+              "https://www.googleapis.com/auth/earthengine",
+          ]
+          with open(os.environ["GOOGLE_APPLICATION_CREDENTIALS"]) as f:
+            info = json.load(f)
+          credentials = identity_pool.Credentials.from_info(info).with_scopes(scopes)
+          ee.Initialize(credentials, project=credentials.project_number)
+          print(ee.Image("srtm90_v4").getInfo())
+          PY

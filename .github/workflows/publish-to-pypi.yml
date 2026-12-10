@@ -4,97 +4,330 @@ on:
     types: [published]
   # Enables running this workflow manually from the Actions tab.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g., v1.7.57)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Dry run only (build and validate package, skip Exit Gate upload)'
+        required: false
+        type: boolean
+        default: false
+      confirm:
+        description: 'Type YES to confirm manual publish to PyPI (ignored for dry_run)'
+        required: false
+        type: string
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  smoke-test:
+  build-artifacts:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
+      contents: read
+    outputs:
+      pkg_ver: ${{ steps.pkg_version.outputs.pkg_ver }}
     steps:
-      - uses: actions/checkout@v6
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: 3.11
-      - name: Authenticate with Google Cloud
-        uses: 'google-github-actions/auth@v3'
-        with:
-          service_account: ${{ secrets.SERVICE_ACCOUNT }}
-          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
-      - name: Install EE and dependencies
+      - name: Validate manual confirmation
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        env:
+          CONFIRM: ${{ inputs.confirm }}
         run: |
-          pip install ./python[tests]
-      - name: Smoke test
-        run: >
-          python -c 'import ee;
-          import json;
-          import os;
-          from google.auth import identity_pool;
+          if [ "${CONFIRM}" != "YES" ]; then
+            echo "::error::Manual publish requires confirm=YES. Aborting."
+            exit 1
+          fi
 
-          scopes = [
-              "https://www.googleapis.com/auth/cloud-platform",
-              "https://www.googleapis.com/auth/earthengine",
-          ];
-          path = os.environ["GOOGLE_APPLICATION_CREDENTIALS"];
-          info = json.load(open(path));
-          credentials = identity_pool.Credentials.from_info(info).with_scopes(scopes);
-          ee.Initialize(credentials, project=credentials.project_number);
+      - name: Validate release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "release" ]; then
+            RAW_TAG="${RELEASE_TAG}"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW_TAG="${INPUT_TAG}"
+          else
+            echo "::error::Unsupported event '${EVENT_NAME}'."
+            exit 1
+          fi
+          TAG_NAME="${RAW_TAG#refs/tags/}"
+          if [[ ! "${TAG_NAME}" =~ ^v[0-9]+(\.[0-9]+)+([a-zA-Z0-9.\-]*)$ ]]; then
+            echo "::error::Invalid release tag '${RAW_TAG}'. Expected a tag like 'v1.7.57'."
+            exit 1
+          fi
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
 
-          print(ee.Image("srtm90_v4").getInfo())'
-
-  build-artifacts:
-    needs: smoke-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          python-version: 3.11
+          ref: refs/tags/${{ steps.tag.outputs.tag_name }}
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --upgrade build twine
+          pip install --upgrade build twine packaging
       - name: Build package
-        run: python -m build ./python
+        run: python -m build --sdist --wheel ./python
       - name: Check built artifacts
         run: |
           python -m twine check ./python/dist/*
-      - uses: actions/upload-artifact@v7
+      - name: Inspect and verify built artifacts
+        id: pkg_version
+        env:
+          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          ls -la ./python/dist/
+          PKG_VER="$(python - <<'PY'
+          import email, glob, os, re, tarfile, zipfile
+          from packaging.version import Version
+          def extract_pair(raw: bytes, label: str) -> tuple[str, str]:
+            msg = email.message_from_bytes(raw)
+            names = msg.get_all("Name") or []
+            versions = msg.get_all("Version") or []
+            if len(names) != 1 or len(versions) != 1:
+              raise SystemExit(f"Expected single Name and Version headers in {label}, got names={names!r} versions={versions!r}")
+            pkg = re.sub(r"[-_.]+", "-", names[0].strip()).lower()
+            return (pkg, versions[0].strip())
+          expected_ver = Version(os.environ["TAG_NAME"])
+          if expected_ver.base_version == "0.0.0":
+            raise SystemExit("Refusing placeholder base version 0.0.0")
+          dist_dir = os.path.join("python", "dist")
+          entries = sorted(os.listdir(dist_dir))
+          whls = sorted(glob.glob(os.path.join(dist_dir, "*.whl")))
+          sdists = sorted(glob.glob(os.path.join(dist_dir, "*.tar.gz")))
+          if len(whls) != 1 or len(sdists) != 1 or set(entries) != {os.path.basename(whls[0]), os.path.basename(sdists[0])}:
+            raise SystemExit(f"Expected exclusively one .whl and one .tar.gz in {dist_dir}/, got {entries}")
+          seen = set()
+          with zipfile.ZipFile(whls[0]) as zf:
+            meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
+            if len(meta_names) != 1:
+              raise SystemExit(f"Expected 1 top-level METADATA in wheel, got {meta_names}")
+            seen.add(extract_pair(zf.read(meta_names[0]), meta_names[0]))
+          with tarfile.open(sdists[0], "r:gz") as tf:
+            pkg_infos = [m for m in tf.getmembers() if m.isfile() and m.name.endswith("/PKG-INFO") and m.name.count("/") == 1]
+            if len(pkg_infos) != 1:
+              raise SystemExit(f"Expected 1 top-level PKG-INFO in sdist, got {[m.name for m in pkg_infos]}")
+            fh = tf.extractfile(pkg_infos[0])
+            if fh is None:
+              raise SystemExit("Failed to read PKG-INFO from sdist")
+            seen.add(extract_pair(fh.read(), pkg_infos[0].name))
+          if len(seen) != 1:
+            raise SystemExit(f"Expected identical (package, version) across artifacts, got {seen}")
+          pkg, ver = next(iter(seen))
+          if pkg != "earthengine-api":
+            raise SystemExit(f"Unexpected package name: {pkg}")
+          if Version(ver).base_version == "0.0.0":
+            raise SystemExit("Built placeholder version 0.0.0; release version missing")
+          if Version(ver) != expected_ver:
+            raise SystemExit(f"Built version {ver!r} does not match tag {os.environ['TAG_NAME']!r}")
+          if os.path.basename(sdists[0]) != f"earthengine_api-{ver}.tar.gz" or not re.fullmatch(rf"earthengine_api-{re.escape(ver)}-.+\.whl", os.path.basename(whls[0])):
+            raise SystemExit(f"Archive filenames do not match earthengine-api=={ver}: {entries}")
+          print(ver)
+          PY
+          )"
+          echo "pkg_ver=${PKG_VER}" >> "${GITHUB_OUTPUT}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: releases
           path: ./python/dist
+          if-no-files-found: error
+          retention-days: 1
 
   pypi-upload:
+    name: Upload to OSS Exit Gate
     needs: build-artifacts
+    if: github.event_name == 'release' || !inputs.dry_run
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/setup-python@v6
-        name: Install Python
-        with:
-          python-version: 3.11
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: releases
           path: dist
-      - name: Publish package to PyPI
-        uses: pypa/gh-action-pypi-publish@v1.13.0
-        with:
-          user: __token__
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          verbose: true
 
-  check-pypi-package:
-    needs: pypi-upload
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-python@v6
-        name: Install Python
-        with:
-          python-version: 3.11
-      - name: Check uploaded package
+      - name: Validate trigger tag and distribution archives
+        id: verified
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          BUILD_PKG_VER: ${{ needs.build-artifacts.outputs.pkg_ver }}
         run: |
-          sleep 3  # To account for PyPi publish delay.
-          python -m pip install --upgrade pip
-          python -m pip install --upgrade --pre earthengine-api
-          python -c "import ee; print(ee.__version__)"
+          set -euo pipefail
+          ls -la dist/
+          PKG_VER="$(python3 - <<'PY'
+          import email, glob, os, re, tarfile, zipfile
+          PEP440_RE = re.compile(
+              r"\A\s*v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
+              r"(?P<pre>[-_.]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]+)?)?"
+              r"(?P<post>(?:-(?P<post_n1>[0-9]+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?))?"
+              r"(?P<dev>[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]+)?)?\s*\Z",
+              re.I,
+          )
+          PRE_MAP = {"alpha": "a", "a": "a", "beta": "b", "b": "b", "c": "rc", "pre": "rc", "preview": "rc", "rc": "rc"}
+          def canon_pep440(raw: str) -> str:
+            m = PEP440_RE.match(raw)
+            if not m:
+              raise SystemExit(f"Non-PEP 440 version/tag {raw!r}")
+            parts = []
+            epoch = int(m.group("epoch") or 0)
+            if epoch:
+              parts.append(f"{epoch}!")
+            parts.append(".".join(str(int(x)) for x in m.group("release").split(".")))
+            if m.group("pre"):
+              parts.append(f"{PRE_MAP[m.group('pre_l').lower()]}{int(m.group('pre_n') or 0)}")
+            if m.group("post"):
+              post_n = m.group("post_n1") if m.group("post_n1") is not None else m.group("post_n2")
+              parts.append(f".post{int(post_n or 0)}")
+            if m.group("dev"):
+              parts.append(f".dev{int(m.group('dev_n') or 0)}")
+            return "".join(parts)
+          def extract_pair(raw: bytes, label: str) -> tuple[str, str]:
+            msg = email.message_from_bytes(raw)
+            names = msg.get_all("Name") or []
+            versions = msg.get_all("Version") or []
+            if len(names) != 1 or len(versions) != 1:
+              raise SystemExit(f"Expected single Name and Version headers in {label}, got names={names!r} versions={versions!r}")
+            pkg = re.sub(r"[-_.]+", "-", names[0].strip()).lower()
+            return (pkg, versions[0].strip())
+          event_name = os.environ["EVENT_NAME"]
+          if event_name == "release":
+            raw_tag = os.environ["RELEASE_TAG"]
+          elif event_name == "workflow_dispatch":
+            raw_tag = os.environ["INPUT_TAG"]
+          else:
+            raise SystemExit(f"Unsupported event {event_name!r}")
+          tag_name = raw_tag[len("refs/tags/"):] if raw_tag.startswith("refs/tags/") else raw_tag
+          if not re.fullmatch(r"v[0-9]+(\.[0-9]+)+([a-zA-Z0-9.\-]*)", tag_name):
+            raise SystemExit(f"Invalid trigger tag {raw_tag!r}")
+          expected_canon = canon_pep440(tag_name)
+          entries = sorted(os.listdir("dist"))
+          whls = sorted(glob.glob("dist/*.whl"))
+          sdists = sorted(glob.glob("dist/*.tar.gz"))
+          if len(whls) != 1 or len(sdists) != 1 or set(entries) != {os.path.basename(whls[0]), os.path.basename(sdists[0])}:
+            raise SystemExit(f"Expected exclusively one .whl and one .tar.gz in dist/, got {entries}")
+          seen = set()
+          with zipfile.ZipFile(whls[0]) as zf:
+            meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
+            if len(meta_names) != 1:
+              raise SystemExit(f"Expected 1 top-level METADATA in wheel, got {meta_names}")
+            seen.add(extract_pair(zf.read(meta_names[0]), meta_names[0]))
+          with tarfile.open(sdists[0], "r:gz") as tf:
+            pkg_infos = [m for m in tf.getmembers() if m.isfile() and m.name.endswith("/PKG-INFO") and m.name.count("/") == 1]
+            if len(pkg_infos) != 1:
+              raise SystemExit(f"Expected 1 top-level PKG-INFO in sdist, got {[m.name for m in pkg_infos]}")
+            fh = tf.extractfile(pkg_infos[0])
+            if fh is None:
+              raise SystemExit("Failed to read PKG-INFO from sdist")
+            seen.add(extract_pair(fh.read(), pkg_infos[0].name))
+          if len(seen) != 1:
+            raise SystemExit(f"Expected identical (package, version) across dist archives, got {seen}")
+          pkg, ver = next(iter(seen))
+          if pkg != "earthengine-api":
+            raise SystemExit(f"Unexpected package name: {pkg}")
+          if not re.fullmatch(r"[0-9]+(\.[0-9]+)+([a-zA-Z0-9.]*)?", ver):
+            raise SystemExit(f"Invalid package version {ver!r}")
+          ver_canon = canon_pep440(ver)
+          if re.match(r"\A0\.0\.0(\Z|[^0-9])", ver_canon):
+            raise SystemExit(f"Invalid placeholder package version {ver!r}")
+          if ver != os.environ["BUILD_PKG_VER"]:
+            raise SystemExit(f"Archive version {ver!r} mismatches build output {os.environ['BUILD_PKG_VER']!r}")
+          if ver_canon != expected_canon:
+            raise SystemExit(f"Archive version {ver!r} does not match trigger tag {tag_name!r}")
+          if os.path.basename(sdists[0]) != f"earthengine_api-{ver}.tar.gz" or not re.fullmatch(rf"earthengine_api-{re.escape(ver)}-.+\.whl", os.path.basename(whls[0])):
+            raise SystemExit(f"Unexpected archive filenames for earthengine-api=={ver}: {entries}")
+          print(ver)
+          PY
+          )"
+          echo "pkg_ver=${PKG_VER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Authenticate to OSS Exit Gate
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Mint Artifact Registry access token
+        id: ar_token
+        run: |
+          set -euo pipefail
+          TOKEN="$(gcloud auth print-access-token)"
+          if [ -z "${TOKEN}" ]; then
+            echo "::error::Failed to obtain Artifact Registry access token."
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+          echo "token=${TOKEN}" >> "${GITHUB_OUTPUT}"
+
+      - name: Clean up previous staging attempt for this version
+        env:
+          PKG_VER: ${{ steps.verified.outputs.pkg_ver }}
+        run: |
+          set -euo pipefail
+          if ERR_MSG="$(gcloud artifacts versions describe "${PKG_VER}" \
+            --package=earthengine-api \
+            --project=oss-exit-gate-prod \
+            --location=us \
+            --repository=earthengine-api--pypi \
+            --format='value(name)' 2>&1)"; then
+            echo "Deleting prior staged attempt for earthengine-api==${PKG_VER}"
+            gcloud artifacts versions delete "${PKG_VER}" \
+              --package=earthengine-api \
+              --project=oss-exit-gate-prod \
+              --location=us \
+              --repository=earthengine-api--pypi \
+              --quiet
+          elif ! echo "${ERR_MSG}" | grep -qiE '(NOT_FOUND|not found|\b404\b)'; then
+            echo "::error::Failed to query Artifact Registry for earthengine-api==${PKG_VER}: ${ERR_MSG}"
+            exit 1
+          fi
+
+      - name: Stage package in OSS Exit Gate Artifact Registry
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://us-python.pkg.dev/oss-exit-gate-prod/earthengine-api--pypi/
+          user: oauth2accesstoken
+          password: ${{ steps.ar_token.outputs.token }}
+          attestations: false
+
+      - name: Trigger OSS Exit Gate release
+        env:
+          PKG_VER: ${{ steps.verified.outputs.pkg_ver }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          jq -n --arg ver "${PKG_VER}" '{
+            publish_all: false,
+            publishing_groups: [
+              {
+                packages: [
+                  {
+                    name: "earthengine-api",
+                    version: $ver
+                  }
+                ]
+              }
+            ]
+          }' > "${RUNNER_TEMP}/manifest.json"
+          gcloud storage cp "${RUNNER_TEMP}/manifest.json" \
+            "gs://oss-exit-gate-prod-projects-bucket/earthengine-api/pypi/manifests/manifest-${PKG_VER}-${RUN_ID}-${RUN_ATTEMPT}.json"
+          rm -f "${RUNNER_TEMP}/manifest.json"
