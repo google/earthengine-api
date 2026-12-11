@@ -7,7 +7,6 @@ goog.require('goog.dom.TagName');
 goog.require('goog.events');
 goog.require('goog.events.EventType');
 goog.require('goog.net.EventType');
-goog.require('goog.structs.Set');
 goog.require('goog.style');
 goog.require('earthengine_api.javascript.abstractoverlay');
 goog.requireType('ee.data.Profiler');
@@ -47,8 +46,8 @@ ee.MapLayerOverlay =
     this.isPng = (init.isPng !== undefined) ? init.isPng : true;
     this.name = init.name;
 
-    /** @private @const {!goog.structs.Set} The set of loaded tiles. */
-    this.tiles_ = new goog.structs.Set();
+    /** @private @const {!Set} The set of loaded tiles. */
+    this.tiles_ = new Set();
 
     /** @private {number} The layer's opacity. */
     this.opacity_ = 1.0;
