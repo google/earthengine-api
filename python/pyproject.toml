@@ -1,6 +1,6 @@
 [project]
 name = "earthengine-api"
-version = "1.7.57rc0"
+version = "1.7.57rc1"
 description = "Earth Engine Python API"
 readme = "README.md"
 requires-python = ">=3.11"
