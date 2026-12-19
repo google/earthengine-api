@@ -58,7 +58,7 @@ class ErrorMargin(computedobject.ComputedObject):
         return
 
     if value is None and not (
-        # TODO(user): Make the computed object check look for a ee.String or
+        # TODO(user): Make the computed object check look for an ee.String or
         #   a function that returns a string.
         unit == 'infinite' or isinstance(unit, computedobject.ComputedObject)
     ):
