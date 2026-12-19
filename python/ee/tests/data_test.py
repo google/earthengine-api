@@ -173,7 +173,7 @@ class DataTest(parameterized.TestCase):
       mock_authorized_http.assert_called_once_with(creds)
 
   def test_list_operations(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     # Return in three groups.
     mock_http.request.side_effect = [
         (httplib2.Response({'status': 200}),
@@ -194,7 +194,7 @@ class DataTest(parameterized.TestCase):
 
   def test_list_operations_empty_list(self):
     # Empty lists don't appear at all in the result.
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     mock_http.request.return_value = (httplib2.Response({'status': 200}), b'{}')
     with apitestcase.UsingCloudApi(mock_http=mock_http):
       self.assertEqual([], ee.data.listOperations())
@@ -565,7 +565,7 @@ class DataTest(parameterized.TestCase):
       self.assertTrue(body['overwrite'])
 
   def test_set_asset_properties(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     with apitestcase.UsingCloudApi(mock_http=mock_http), mock.patch.object(
         ee.data, 'updateAsset', autospec=True
     ) as mock_update_asset:
@@ -609,7 +609,7 @@ class DataTest(parameterized.TestCase):
       self.assertEqual(mock_result, actual_result)
 
   def test_list_assets_with_page_size(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     ok_resp = httplib2.Response({'status': 200})
     page = (
         b'{"assets": [{"path": "id1", "type": "type1"}], "nextPageToken": "t1"}'
@@ -626,7 +626,7 @@ class DataTest(parameterized.TestCase):
       self.assertEqual(expected_result, actual_result)
 
   def test_list_assets_multiple_pages(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     ok_resp = httplib2.Response({'status': 200})
     page1 = (
         b'{"assets": [{"path": "id1", "type": "type1"}], "nextPageToken": "t1"}'
@@ -679,7 +679,7 @@ class DataTest(parameterized.TestCase):
       }]}, actual_result)
 
   def test_list_images_with_page_size(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     ok_resp = httplib2.Response({'status': 200})
     page = (
         b'{"assets": [{"path": "id1", "type": "type1"}], "nextPageToken": "t1"}'
@@ -696,7 +696,7 @@ class DataTest(parameterized.TestCase):
       self.assertEqual(expected_result, actual_result)
 
   def test_list_images_multiple_pages(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     ok_resp = httplib2.Response({'status': 200})
     page1 = (
         b'{"assets": [{"path": "id1", "type": "type1"}], "nextPageToken": "t1"}'
@@ -1176,7 +1176,7 @@ class DataTest(parameterized.TestCase):
       ('_no_warning', False),
   )
   def test_quota_status(self, parallelism_restricted: bool):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     ok_resp = httplib2.Response({
         'status': 200,
         ee.data._QUOTA_STATUS_HEADER: (
@@ -1203,7 +1203,7 @@ class DataTest(parameterized.TestCase):
           self.assertEqual(0, len(warns))
 
   def test_cloud_error_translation(self):
-    mock_http = mock.MagicMock(httplib2.Http)
+    mock_http = mock.create_autospec(httplib2.Http, instance=True)
     mock_http.request.return_value = (httplib2.Response({'status': 400}),
                                       b'{"error": {"message": "errorly"} }')
     with apitestcase.UsingCloudApi(mock_http=mock_http):
