@@ -311,20 +311,36 @@ class ClassifierTest(apitestcase.ApiTestCase):
     self.assertEqual(expect, result)
 
   def test_load(self):
-    id = 'a'
+    asset_id = 'a'
     expect = make_expression_graph({
         'arguments': {
-            'id': {'constantValue': id},
+            'id': {'constantValue': asset_id},
         },
         'functionName': 'Classifier.load',
     })
-    expression = ee.Classifier.load(id)
+    expression = ee.Classifier.load(asset_id)
     result = json.loads(expression.serialize())
     self.assertEqual(expect, result)
 
-    expression = ee.Classifier.load(id=id)
+    expression = ee.Classifier.load(id=asset_id)
     result = json.loads(expression.serialize())
     self.assertEqual(expect, result)
+
+    version = 123
+    expect_with_version = make_expression_graph({
+        'arguments': {
+            'id': {'constantValue': asset_id},
+            'version': {'constantValue': version},
+        },
+        'functionName': 'Classifier.load',
+    })
+    expression = ee.Classifier.load(asset_id, version)
+    result = json.loads(expression.serialize())
+    self.assertEqual(expect_with_version, result)
+
+    expression = ee.Classifier.load(id=asset_id, version=version)
+    result = json.loads(expression.serialize())
+    self.assertEqual(expect_with_version, result)
 
   def test_minimum_distance(self):
     metric = 'cosine'
