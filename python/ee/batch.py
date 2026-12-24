@@ -398,8 +398,15 @@ class Export:
         image: The image to be exported.
         description: Human-readable name of the task.
         bucket: The name of a Cloud Storage bucket for the export.
-        fileNamePrefix: Cloud Storage object name prefix for the export.
-          Defaults to the name of the task.
+        fileNamePrefix: Cloud Storage object name prefix for the export. A
+          trailing "/" indicates a path. Defaults to the name of the task.
+          Unlike Export.image.toDrive(), Cloud Storage does not automatically
+          insert a hyphen between the prefix and the tile or shard suffix for
+          multi-file exports (e.g., "prefix0000000000-0000000000.tif" or
+          "prefixmixer.json"). End the prefix with "/" (recommended for
+          consistent single- and multi-file paths) or include a trailing "-" or
+          "_" if you want a delimiter. See
+          https://developers.google.com/earth-engine/guides/exporting_images#large_file_exports
         dimensions: The dimensions of the exported image. Takes either a single
           positive integer as the maximum dimension or "WIDTHxHEIGHT" where
           WIDTH and HEIGHT are each positive integers.
@@ -491,8 +498,14 @@ class Export:
         description: Human-readable name of the task.
         folder: The name of a unique folder in your Drive account to export
           into. Defaults to the root of the drive.
-        fileNamePrefix: The Google Drive filename for the export. Defaults to
-          the name of the task.
+        fileNamePrefix: The Google Drive filename prefix for the export.
+          Defaults to the name of the task. When an export produces multiple
+          files (such as tiled GeoTIFFs, or TFRecord exports with a mixer file),
+          Drive always inserts a hyphen ("-") between the prefix and the suffix
+          (e.g., "prefix-0000000000-0000000000.tif"), even if the prefix already
+          ends with "-" or "_". Unlike Export.image.toCloudStorage(), do not add
+          a trailing "-" or "_". See
+          https://developers.google.com/earth-engine/guides/exporting_images#large_file_exports
         dimensions: The dimensions of the exported image. Takes either a single
           positive integer as the maximum dimension or "WIDTHxHEIGHT" where
           WIDTH and HEIGHT are each positive integers.
